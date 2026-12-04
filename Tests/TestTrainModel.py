@@ -1,6 +1,6 @@
 import numpy as np
 
-from TrainModel import split_train_val
+from TrainModel import random_stroke_width, split_train_val
 
 
 def _indexed_data(count=100):
@@ -39,3 +39,30 @@ def test_split_is_deterministic_per_seed():
     other = split_train_val(x_data, y_data, seed=8)[1][0]
     assert np.array_equal(first, again)
     assert not np.array_equal(first, other)
+
+
+def _bar_images(count=4):
+    # A vertical bar 4px wide, so thinning and thickening both change the ink total.
+    images = np.zeros((count, 28, 28, 1), dtype="float32")
+    images[:, 4:24, 12:16, 0] = 1.0
+    return images
+
+
+def test_stroke_width_unchanged_when_probabilities_zero():
+    images = _bar_images()
+    result = random_stroke_width(images, thin_prob=0.0, thick_prob=0.0).numpy()
+    assert np.array_equal(result, images)
+
+
+def test_stroke_width_always_thin_removes_ink():
+    images = _bar_images()
+    result = random_stroke_width(images, thin_prob=1.0, thick_prob=0.0).numpy()
+    assert result.shape == images.shape
+    assert result.sum() < images.sum()
+
+
+def test_stroke_width_always_thick_adds_ink():
+    images = _bar_images()
+    result = random_stroke_width(images, thin_prob=0.0, thick_prob=1.0).numpy()
+    assert result.shape == images.shape
+    assert result.sum() > images.sum()
