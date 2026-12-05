@@ -1,6 +1,6 @@
 import numpy as np
 
-from TrainModel import random_stroke_width, split_train_val
+from TrainModel import build_augmenter, random_stroke_width, split_train_val
 
 
 def _indexed_data(count=100):
@@ -66,3 +66,22 @@ def test_stroke_width_always_thick_adds_ink():
     result = random_stroke_width(images, thin_prob=0.0, thick_prob=1.0).numpy()
     assert result.shape == images.shape
     assert result.sum() > images.sum()
+
+
+def test_augmenter_strength_zero_is_identity():
+    images = np.random.default_rng(0).random((2, 28, 28, 1)).astype("float32")
+    result = build_augmenter(strength=0.0)(images, training=True).numpy()
+    assert np.allclose(result, images, atol=1e-5)
+
+
+def test_augmenter_changes_images_but_keeps_shape():
+    images = _bar_images()
+    result = build_augmenter()(images, training=True).numpy()
+    assert result.shape == images.shape
+    assert not np.allclose(result, images)
+
+
+def test_augmenter_is_inactive_at_inference():
+    images = _bar_images()
+    result = build_augmenter()(images, training=False).numpy()
+    assert np.allclose(result, images)
