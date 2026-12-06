@@ -1,2 +1,4 @@
+# Tests and TuneModel.py import TensorFlow, so pull in the runtime dependencies too.
+-r requirements.txt
 pytest>=8.0
 optuna>=4.0
