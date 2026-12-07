@@ -53,5 +53,15 @@ def save_temperature(path: str, temperature: float) -> None:
 def load_temperature(path: str) -> float:
     if not os.path.exists(path):
         return 1.0
-    with open(path) as file:
-        return float(json.load(file)["temperature"])
+    # A damaged file (e.g. FineTune.py stopped mid-write) must not stop the app from starting:
+    # fall back to T = 1, which leaves the model's own probabilities unchanged.
+    try:
+        with open(path) as file:
+            temperature = float(json.load(file)["temperature"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"[WARN] Ignoring unreadable temperature file {path}: {error}")
+        return 1.0
+    if not np.isfinite(temperature) or temperature <= 0:
+        print(f"[WARN] Ignoring invalid temperature {temperature} in {path}")
+        return 1.0
+    return temperature

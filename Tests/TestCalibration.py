@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import Calibration as cal
 
@@ -36,3 +37,18 @@ def test_save_and_load_roundtrip(tmp_path):
     cal.save_temperature(str(path), 1.7)
     assert cal.load_temperature(str(path)) == 1.7
     assert cal.load_temperature(str(tmp_path / "missing.json")) == 1.0
+
+
+def test_load_missing_file_defaults_to_one(tmp_path):
+    assert cal.load_temperature(str(tmp_path / "missing.json")) == 1.0
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["", "{not json", '{"other": 2.0}', '{"temperature": "abc"}', '{"temperature": 0}',
+     '{"temperature": -1.5}', '{"temperature": NaN}', "[1.0]"],
+)
+def test_load_damaged_file_defaults_to_one(tmp_path, content):
+    path = tmp_path / "temperature.json"
+    path.write_text(content)
+    assert cal.load_temperature(str(path)) == 1.0
