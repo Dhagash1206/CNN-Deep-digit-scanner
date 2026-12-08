@@ -46,8 +46,16 @@ def fit_temperature(probabilities: np.ndarray, labels: np.ndarray) -> float:
 
 
 def save_temperature(path: str, temperature: float) -> None:
-    with open(path, "w") as file:
-        json.dump({"temperature": temperature}, file, indent=2)
+    # Write a temp file and rename it over the old one: the rename is atomic, so an
+    # interrupted save leaves the previous temperature in place instead of an empty file.
+    temp_path = path + ".tmp"
+    try:
+        with open(temp_path, "w") as file:
+            json.dump({"temperature": temperature}, file, indent=2)
+        os.replace(temp_path, path)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
 
 
 def load_temperature(path: str) -> float:

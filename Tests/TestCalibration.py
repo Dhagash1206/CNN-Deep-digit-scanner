@@ -52,3 +52,27 @@ def test_load_damaged_file_defaults_to_one(tmp_path, content):
     path = tmp_path / "temperature.json"
     path.write_text(content)
     assert cal.load_temperature(str(path)) == 1.0
+
+
+def test_save_replaces_old_value_and_leaves_no_temp_file(tmp_path):
+    path = tmp_path / "temperature.json"
+    cal.save_temperature(str(path), 1.5)
+    cal.save_temperature(str(path), 2.5)
+    assert cal.load_temperature(str(path)) == 2.5
+    assert [item.name for item in tmp_path.iterdir()] == ["temperature.json"]
+
+
+def test_failed_save_keeps_previous_temperature(tmp_path, monkeypatch):
+    path = tmp_path / "temperature.json"
+    cal.save_temperature(str(path), 1.5)
+
+    def broken_dump(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cal.json, "dump", broken_dump)
+    with pytest.raises(OSError):
+        cal.save_temperature(str(path), 2.5)
+    monkeypatch.undo()
+
+    assert cal.load_temperature(str(path)) == 1.5
+    assert [item.name for item in tmp_path.iterdir()] == ["temperature.json"]
