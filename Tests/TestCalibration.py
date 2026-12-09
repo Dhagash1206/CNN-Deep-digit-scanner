@@ -76,3 +76,32 @@ def test_failed_save_keeps_previous_temperature(tmp_path, monkeypatch):
 
     assert cal.load_temperature(str(path)) == 1.5
     assert [item.name for item in tmp_path.iterdir()] == ["temperature.json"]
+
+
+def _confident_rows(confidence, predicted):
+    # One row per prediction: `confidence` on the predicted digit, the rest spread evenly.
+    rows = np.full((len(predicted), 10), (1.0 - confidence) / 9)
+    rows[np.arange(len(predicted)), predicted] = confidence
+    return rows
+
+
+def test_ece_zero_when_confidence_matches_accuracy():
+    predicted = np.zeros(10, dtype=int)
+    labels = np.array([0] * 8 + [1] * 2)  # 8 of 10 right at 80% confidence
+    probs = _confident_rows(0.8, predicted)
+    assert cal.expected_calibration_error(probs, labels) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_ece_measures_overconfidence_gap():
+    predicted = np.zeros(10, dtype=int)
+    labels = np.array([0] * 5 + [1] * 5)  # 50% right at 90% confidence
+    probs = _confident_rows(0.9, predicted)
+    assert cal.expected_calibration_error(probs, labels) == pytest.approx(0.4)
+
+
+def test_ece_weights_bins_by_sample_count():
+    # 6 rows confident and right (gap 0), 4 rows at 60% confidence and all wrong (gap 0.6).
+    probs = np.vstack([_confident_rows(1.0, np.zeros(6, dtype=int)),
+                       _confident_rows(0.6, np.zeros(4, dtype=int))])
+    labels = np.array([0] * 6 + [1] * 4)
+    assert cal.expected_calibration_error(probs, labels) == pytest.approx(0.4 * 0.6)
