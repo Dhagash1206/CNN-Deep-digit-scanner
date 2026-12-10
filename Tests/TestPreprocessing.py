@@ -80,3 +80,29 @@ def test_normal_strokes_are_left_alone():
     cropped = np.zeros((80, 80), dtype=np.uint8)
     cropped[:, 34:46] = 255
     assert pp.normalize_stroke(cropped) is cropped
+
+
+def test_transparent_background_becomes_black_after_invert():
+    # The sketchpad can return RGBA with a transparent background; it must read as paper, not ink.
+    rgba = np.zeros((40, 40, 4), dtype=np.uint8)
+    rgba[15:25, 15:25] = [17, 24, 39, 255]  # opaque dark stroke
+    gray = np.array(pp.to_grayscale_inverted(Image.fromarray(rgba, "RGBA")))
+    assert gray[0, 0] == 0
+    assert gray[20, 20] == 255
+
+
+def test_extract_image_falls_back_to_first_layer():
+    layer = np.full((10, 10, 3), 255, dtype=np.uint8)
+    img = pp.extract_image({"composite": None, "layers": [layer]})
+    assert img.size == (10, 10)
+    assert pp.extract_image({"composite": None, "layers": []}) is None
+
+
+def test_rotate_digit_turns_bar_and_keeps_shape():
+    arr = np.zeros((28, 28), dtype=np.float32)
+    arr[13:15, 4:24] = 1.0  # horizontal bar
+    rotated = pp.rotate_digit(arr, 90)
+    assert rotated.shape == (28, 28)
+    rows, cols = np.nonzero(rotated > 0.5)
+    assert np.ptp(rows) > np.ptp(cols)  # now taller than wide
+    assert rotated[0, 0] == 0.0  # corners filled with background, not wrapped ink
