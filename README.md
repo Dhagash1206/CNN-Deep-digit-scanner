@@ -52,7 +52,7 @@ A handwritten digit recognizer built on a convolutional neural network trained o
 | `DigitApp.py` | Loads the saved model and launches the Gradio application (inference, UI, theming). |
 | `Preprocessing.py` | Canvas-to-MNIST conversion: polarity, cropping, stroke-width normalization, 20x20 fit and centering. Pure NumPy/Pillow. |
 | `requirements.txt` / `requirements-dev.txt` | Runtime and test dependencies. |
-| `Tests/` | Pytest suite for preprocessing, calibration, the train/val split and correction loading. |
+| `Tests/` | Pytest suite for preprocessing, calibration, training helpers and fine-tuning data. |
 | `ModelTemperature.json` | Fitted softmax temperature, read by the app (defaults to 1.0 if missing). |
 | `Assets/SampleDigits.png` | One MNIST test digit per class, so the sample buttons work offline. |
 | `.gitignore` | Excludes model artifacts (`*.keras`, `*.h5`, `*.pb`) except `DigitModel.keras`, plus `Feedback/`, datasets, virtual environments and caches. |
@@ -315,7 +315,14 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite covers shifting, blank detection, the 20x20 fit and center of mass, stroke-width estimation and thickening, temperature fitting, save and load, the shared train/val split (`split_train_val`) and correction loading (`FineTune.load_feedback`). The last two import TensorFlow, so the run takes a few seconds; no model is trained or loaded.
+The suite covers:
+
+- **Preprocessing** (`TestPreprocessing.py`): shifting, blank detection, the 20x20 fit and center of mass, stroke-width estimation and thickening, transparent canvas backgrounds, layered sketchpad input and rotation.
+- **Calibration** (`TestCalibration.py`): temperature fitting, expected calibration error, and saving and loading the temperature, including damaged files and interrupted saves.
+- **Training helpers** (`TestTrainModel.py`): the shared train/val split, stroke-width augmentation and augmentation strength.
+- **Fine-tuning** (`TestFineTune.py`): loading corrections and mixing them with MNIST.
+
+The last two files import TensorFlow, so the run takes a few seconds; no model is trained or loaded.
 
 To run only the TensorFlow-free tests:
 
