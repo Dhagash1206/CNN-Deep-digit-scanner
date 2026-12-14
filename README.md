@@ -142,7 +142,7 @@ Implemented in `TrainModel.py`.
 - **Calibration:** a softmax temperature is fitted on the validation split by minimizing negative log-likelihood, then NLL and expected calibration error (ECE) are reported on the test split, before and after scaling. It is saved to `ModelTemperature.json`.
 - **Output:** the model is saved without optimizer state through an uncompiled copy (`save_for_inference`), because Keras 3 ignores `include_optimizer=False`. This cuts the file from 4.8 MB to 1.6 MB.
 
-The committed model scored 99.23% test accuracy (weakest classes: 7 at 98.44% and 9 at 98.51%; most confused pairs 9->4 and 7->2). On MNIST the CNN is already well calibrated: the fitted temperature is 1.057 and test ECE is 0.15% before scaling and 0.17% after. Calibration matters more after fine-tuning on corrections, and the app applies whatever temperature the last run produced.
+The committed model scores 99.34% test accuracy (weakest classes: 9 at 98.81% and 6 at 98.85%; most confused pairs 1->8 and 6->0). On MNIST the CNN is already well calibrated: the fitted temperature is 1.153 and test ECE is 0.13% before scaling and 0.25% after. Calibration matters more after fine-tuning on corrections, and the app applies whatever temperature the last run produced.
 
 | Thinned MNIST test digits (1,000 samples) | Old model | New model, no stroke fix | New model + stroke fix |
 |------|------|------|------|
@@ -242,8 +242,8 @@ The launch call in the `__main__` block controls `share` and `inbrowser`.
    python FineTune.py
    ```
 
-   It mixes each correction (repeated 20 times per epoch) with 30 random MNIST images per correction, so the model does not forget MNIST. It then fine-tunes for 5 epochs at learning rate `1e-4` with the same augmentation as training, refits the calibration temperature and overwrites `DigitModel.keras`.
-3. It prints MNIST test accuracy before and after. If that drops noticeably, restore the model with `git checkout DigitModel.keras ModelTemperature.json`. The reported corrections accuracy is measured on the training samples themselves, so treat it as optimistic.
+   It mixes each correction (repeated 20 times per epoch) with 30 random MNIST images per correction, so the model does not forget MNIST. It then fine-tunes for 5 epochs at learning rate `1e-4` with the same augmentation as training, refits the calibration temperature and overwrites `DigitModel.keras`. If accuracy on the held-out MNIST validation split falls by more than 0.5 points (`MAX_VAL_DROP_POINTS`), it leaves the model and temperature unchanged instead, since that usually means mislabeled corrections.
+3. It prints MNIST validation and test accuracy before and after. If that drops noticeably, restore the model with `git checkout DigitModel.keras ModelTemperature.json`. The reported corrections accuracy is measured on the training samples themselves, so treat it as optimistic.
 
 ---
 
@@ -254,7 +254,7 @@ pip install -r requirements-dev.txt
 python TuneModel.py
 ```
 
-`TuneModel.py` runs 40 Optuna trials (`TRIALS`) of up to 12 epochs each (`MAX_EPOCHS`). On a CPU, an epoch takes about 15 seconds, so a full run takes 1-2 hours. The study is saved to `TuningStudy.db` (git-ignored), so rerunning the script resumes an interrupted search.
+`TuneModel.py` runs 40 Optuna trials (`TRIALS`) of up to 12 epochs each (`MAX_EPOCHS`). On a CPU, an epoch takes about 15 seconds, so a full run takes 1-2 hours. The study is saved to `TuningStudy.db` (git-ignored) as `digit-cnn-v2`, so rerunning the script resumes an interrupted search. The older `digit-cnn` study in the same file reported a different metric per epoch, so it is not resumed.
 
 ### Parameters, ranked by expected impact
 
@@ -275,15 +275,15 @@ Trial 0 is always the current `TrainModel.py` configuration (the start values), 
 
 - **Bayesian (TPE):** a multivariate TPE sampler with seed 42. With 8 parameters, grid search would need thousands of runs, and random search wastes trials on regions TPE learns to skip.
 - **40 trials:** about 5 per parameter, which is enough for TPE to settle after its random warm-up.
-- **Pruning:** `MedianPruner` (5 startup trials, 3 warm-up epochs) stops a trial whose validation loss falls behind the median of earlier trials at the same epoch.
+- **Pruning:** `MedianPruner` (5 startup trials, 3 warm-up epochs) stops a trial whose objective falls behind the median of earlier trials at the same epoch.
 - **Importance:** the script prints the parameter importances at the end. If a parameter scores near 0, fix it and narrow the search.
 
 ### Validation plan
 
 - **Hold-out split, not cross-validation:** a 6,000-image validation split gives about ±0.1% accuracy noise, smaller than the differences being compared. 5-fold cross-validation would cost 5 times as much for little gain. If the top three trials are within 0.05% of each other, re-run them with 3 different seeds before picking one.
-- **Same split as training:** the permutation matches `TrainModel.make_datasets` (seed 42).
+- **Same split as training:** `TrainModel.py`, `TuneModel.py` and `FineTune.py` all call `TrainModel.split_train_val` (seed 42).
 - **Objective:** the mean of validation loss on clean digits and on digits eroded by about 1px. The eroded set stands in for thin canvas strokes. Loss is used rather than accuracy because at 99.4% accuracy, trials differ by only a handful of images.
-- **Early stopping:** `EarlyStopping` (patience 3, best weights restored) and `ReduceLROnPlateau` (patience 2), both on validation loss.
+- **Early stopping:** `EarlyStopping` (patience 3, best weights restored) and `ReduceLROnPlateau` (patience 2). Both, and the pruner, follow the same objective, which a callback computes after every epoch.
 - **No leakage:**
   - The MNIST test set is never loaded into the search.
   - Augmentation applies only to training batches.
@@ -292,7 +292,7 @@ Trial 0 is always the current `TrainModel.py` configuration (the start values), 
 
 ### Overfitting and underfitting
 
-The script stores `val_accuracy`, `thin_val_accuracy`, `train_val_gap` and `epochs_run` with each trial.
+The script stores `val_accuracy`, `thin_val_accuracy`, `train_val_gap` (at the best epoch), `best_epoch` and `epochs_run` with each trial.
 
 | Sign | Likely cause | Adjust |
 |------|--------------|--------|
@@ -304,7 +304,7 @@ The script stores `val_accuracy`, `thin_val_accuracy`, `train_val_gap` and `epoc
 
 ### Applying the result
 
-Copy the best values into `TrainModel.py`. `TuneModel.py` already uses `AdamW` instead of `Adam`, so switch the optimizer if `weight_decay` comes out above about 1e-5. Then run `python TrainModel.py` and compare its test accuracy with the current 99.40%.
+Copy the best values into `TrainModel.py`. `TuneModel.py` already uses `AdamW` instead of `Adam`, so switch the optimizer if `weight_decay` comes out above about 1e-5. Then run `python TrainModel.py` and compare its test accuracy with the current 99.34%.
 
 ---
 

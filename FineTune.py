@@ -21,6 +21,7 @@ from TrainModel import (
     random_stroke_width,
     report_per_class,
     save_for_inference,
+    split_train_val,
 )
 
 FEEDBACK_DIR = "Feedback"
@@ -32,6 +33,8 @@ MNIST_PER_SAMPLE = 30
 EPOCHS = 5
 LEARNING_RATE = 1e-4
 BATCH_SIZE = 64
+# Refuse to overwrite the app's model if held-out MNIST accuracy falls by more than this.
+MAX_VAL_DROP_POINTS = 0.5
 
 
 def load_feedback(directory=FEEDBACK_DIR):
@@ -85,11 +88,10 @@ def finetune():
     print("[INFO] Per digit:", np.bincount(y_feedback, minlength=10).tolist())
 
     (x_train, y_train), (x_test, y_test) = load_data()
-    # Same 10% split as TrainModel.make_datasets, so calibration uses unseen MNIST.
-    order = np.random.default_rng(42).permutation(len(x_train))
-    val_count = int(len(x_train) * 0.1)
-    val_idx, train_idx = order[:val_count], order[val_count:]
-    val_ds = tf.data.Dataset.from_tensor_slices((x_train[val_idx], y_train[val_idx])).batch(256)
+    # Same split as TrainModel.make_datasets: validation images stay unseen, so they can
+    # guard against forgetting and fit the calibration temperature.
+    (x_fit, y_fit), (x_val, y_val) = split_train_val(x_train, y_train)
+    val_ds = tf.data.Dataset.from_tensor_slices((x_val, y_val)).batch(256)
 
     model = tf.keras.models.load_model(MODEL_PATH, compile=False)
     model.compile(
@@ -99,18 +101,27 @@ def finetune():
     )
 
     _, feedback_before = model.evaluate(x_feedback, y_feedback, verbose=0)
+    _, val_before = model.evaluate(val_ds, verbose=0)
     _, test_before = model.evaluate(x_test, y_test, verbose=0)
 
-    dataset = make_finetune_dataset(
-        x_feedback, y_feedback, x_train[train_idx], y_train[train_idx]
-    )
+    dataset = make_finetune_dataset(x_feedback, y_feedback, x_fit, y_fit)
     model.fit(dataset, epochs=EPOCHS, verbose=1)
 
     _, feedback_after = model.evaluate(x_feedback, y_feedback, verbose=0)
+    _, val_after = model.evaluate(val_ds, verbose=0)
     _, test_after = model.evaluate(x_test, y_test, verbose=0)
-    print(f"\n[RESULT] Corrections accuracy: {feedback_before * 100:.2f}% -> {feedback_after * 100:.2f}%")
-    print(f"[RESULT] MNIST test accuracy : {test_before * 100:.2f}% -> {test_after * 100:.2f}%")
     # Corrections accuracy is measured on the training samples themselves, so it is optimistic.
+    print(f"\n[RESULT] Corrections accuracy: {feedback_before * 100:.2f}% -> {feedback_after * 100:.2f}%")
+    print(f"[RESULT] MNIST val accuracy  : {val_before * 100:.2f}% -> {val_after * 100:.2f}%")
+    print(f"[RESULT] MNIST test accuracy : {test_before * 100:.2f}% -> {test_after * 100:.2f}%")
+
+    # Decided on validation, not test, so the test score stays an unbiased report.
+    if (val_before - val_after) * 100 > MAX_VAL_DROP_POINTS:
+        print(
+            f"[WARN] Validation accuracy fell by more than {MAX_VAL_DROP_POINTS} points; "
+            f"{MODEL_PATH} was left unchanged. Check the corrections for wrong labels."
+        )
+        return
 
     report_per_class(model, x_test, y_test)
     calibrate(model, val_ds, x_test, y_test)

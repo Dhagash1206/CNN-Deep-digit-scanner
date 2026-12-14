@@ -1,3 +1,4 @@
+import glob
 import os
 from datetime import datetime
 from functools import lru_cache
@@ -88,12 +89,12 @@ def _run_inference(model_input: np.ndarray, use_tta: bool) -> np.ndarray:
 def preprocess(image):
     img = extract_image(image)
     if img is None:
-        return None, None, None, None
+        return None, None, None
 
     gray = to_grayscale_inverted(img)
     centered = center_digit(gray)
     if centered is None:
-        return None, None, None, None
+        return None, None, None
 
     arr = np.array(centered, dtype="float32") / 255.0
     model_input = arr.reshape(1, 28, 28, 1)
@@ -103,7 +104,7 @@ def preprocess(image):
 
     raw_crop = gray.resize((PREVIEW_SIZE, PREVIEW_SIZE), Image.NEAREST)
     raw_rgb = np.stack([raw_crop, raw_crop, raw_crop], axis=-1)
-    return model_input, preview_rgb, raw_rgb, np.array(centered, dtype=np.uint8)
+    return model_input, preview_rgb, raw_rgb
 
 
 def mnist_to_canvas(digit: int) -> np.ndarray:
@@ -205,7 +206,7 @@ def _history_dataframe(history: list[dict]) -> pd.DataFrame:
     return pd.DataFrame(history)
 
 
-OUTPUT_COUNT = 9
+OUTPUT_COUNT = 8
 
 
 def _skip_outputs():
@@ -223,7 +224,6 @@ def _empty_outputs(message: str, history=None):
         _metrics_html(0, 0, 0, False),
         _history_dataframe(history),
         history,
-        None,
     )
 
 
@@ -233,7 +233,7 @@ def predict(image, history, use_tta, record=True):
     if image is None:
         return _empty_outputs("Draw a digit on the canvas to begin.", history)
 
-    model_input, preview, raw, digit_28 = preprocess(image)
+    model_input, preview, raw = preprocess(image)
     if model_input is None:
         return _empty_outputs("No stroke detected — draw a thicker digit.", history)
 
@@ -261,7 +261,6 @@ def predict(image, history, use_tta, record=True):
         _metrics_html(confidence_pct, margin_pct, entropy, use_tta),
         _history_dataframe(history),
         history,
-        digit_28,
     )
 
 
@@ -278,16 +277,20 @@ def load_example(digit: int, history, use_tta, live):
     return (canvas, *predict(canvas, history, use_tta, record=False))
 
 
-def save_correction(label, digit_28):
-    if digit_28 is None:
-        return "Draw a digit first, then save its correct label."
+def save_correction(label, image):
     if label is None or label == "":
         return "Pick the correct digit first."
+    # Preprocess the canvas as it is now: the last prediction may be of an earlier drawing
+    # (live predict off, or strokes erased since), which would save it under the wrong label.
+    model_input, _, _ = preprocess(image)
+    if model_input is None:
+        return "Draw a digit first, then save its correct label."
     folder = os.path.join(FEEDBACK_DIR, str(label))
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".png")
-    Image.fromarray(digit_28).save(path)
-    total = len([name for _, _, files in os.walk(FEEDBACK_DIR) for name in files])
+    Image.fromarray((model_input[0, :, :, 0] * 255).round().astype(np.uint8)).save(path)
+    # Same pattern FineTune.load_feedback reads, so stray files like .DS_Store don't count.
+    total = len(glob.glob(os.path.join(FEEDBACK_DIR, "[0-9]", "*.png")))
     return f"Saved as {label} ({total} corrections so far). Run `python FineTune.py` to learn from them."
 
 
@@ -575,8 +578,6 @@ def _apply_theme_mode(mode: str):
 with gr.Blocks(title="Digit Recognizer") as demo:
     history_state = gr.State([])
 
-    last_input_state = gr.State(None)
-
     with gr.Row(elem_classes=["hero-top"]):
         gr.HTML('<div class="hero-badge">MNIST CNN · Gradio</div>')
         theme_toggle = gr.Radio(
@@ -718,7 +719,6 @@ with gr.Blocks(title="Digit Recognizer") as demo:
         metrics_html,
         history_table,
         history_state,
-        last_input_state,
     ]
     assert len(outputs) == OUTPUT_COUNT
 
@@ -734,7 +734,7 @@ with gr.Blocks(title="Digit Recognizer") as demo:
     clear_history_btn.click(fn=clear_history, outputs=[history_table, history_state])
     save_correction_btn.click(
         fn=save_correction,
-        inputs=[correct_label, last_input_state],
+        inputs=[correct_label, canvas],
         outputs=[correction_status],
     )
 

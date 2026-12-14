@@ -38,14 +38,17 @@ def load_data():
     return (x_train, y_train), (x_test, y_test)
 
 
-def build_augmenter():
+def build_augmenter(strength=1.0):
     # RandomRotation factor is a fraction of a full turn: 0.04 * 360 ≈ ±14°.
+    # TuneModel.py scales every transform together through strength.
     return models.Sequential(
         [
-            layers.RandomRotation(0.04, fill_mode="constant", fill_value=0.0),
-            layers.RandomShear(x_factor=0.15, y_factor=0.0, fill_mode="constant"),
-            layers.RandomZoom(0.12, fill_mode="constant", fill_value=0.0),
-            layers.RandomTranslation(0.08, 0.08, fill_mode="constant", fill_value=0.0),
+            layers.RandomRotation(0.04 * strength, fill_mode="constant", fill_value=0.0),
+            layers.RandomShear(x_factor=0.15 * strength, y_factor=0.0, fill_mode="constant"),
+            layers.RandomZoom(0.12 * strength, fill_mode="constant", fill_value=0.0),
+            layers.RandomTranslation(
+                0.08 * strength, 0.08 * strength, fill_mode="constant", fill_value=0.0
+            ),
         ],
         name="augmenter",
     )
@@ -65,15 +68,21 @@ def random_stroke_width(images, thin_prob=0.25, thick_prob=0.25):
     return tf.where(draw > 1.0 - thick_prob, thick, images)
 
 
-def make_datasets(x_train, y_train, batch_size=128, val_fraction=0.1, seed=42):
-    rng = np.random.default_rng(seed)
-    order = rng.permutation(len(x_train))
+def split_train_val(x_train, y_train, val_fraction=0.1, seed=42):
+    # Single source of the validation split: FineTune.py and TuneModel.py call this too,
+    # so none of them ever trains on images another script validates on.
+    order = np.random.default_rng(seed).permutation(len(x_train))
     val_count = int(len(x_train) * val_fraction)
     val_idx, train_idx = order[:val_count], order[val_count:]
+    return (x_train[train_idx], y_train[train_idx]), (x_train[val_idx], y_train[val_idx])
+
+
+def make_datasets(x_train, y_train, batch_size=128, val_fraction=0.1, seed=42):
+    train_split, val_split = split_train_val(x_train, y_train, val_fraction, seed)
 
     augmenter = build_augmenter()
     train_ds = (
-        tf.data.Dataset.from_tensor_slices((x_train[train_idx], y_train[train_idx]))
+        tf.data.Dataset.from_tensor_slices(train_split)
         .shuffle(10_000, seed=seed)
         .batch(batch_size)
         .map(
@@ -87,7 +96,7 @@ def make_datasets(x_train, y_train, batch_size=128, val_fraction=0.1, seed=42):
     )
     # Validation stays clean so EarlyStopping tracks real generalization.
     val_ds = (
-        tf.data.Dataset.from_tensor_slices((x_train[val_idx], y_train[val_idx]))
+        tf.data.Dataset.from_tensor_slices(val_split)
         .batch(batch_size)
         .prefetch(tf.data.AUTOTUNE)
     )

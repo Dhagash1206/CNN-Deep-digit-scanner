@@ -18,9 +18,11 @@ import optuna
 import tensorflow as tf
 from tensorflow.keras import layers, models
 
-from TrainModel import load_data, random_stroke_width
+from TrainModel import build_augmenter, load_data, random_stroke_width, split_train_val
 
-STUDY_NAME = "digit-cnn"
+# v2: trials now report the clean+thin objective at every epoch. Version 1 reported clean
+# val_loss only, so its pruned and completed trials sit on different scales.
+STUDY_NAME = "digit-cnn-v2"
 STORAGE_URL = "sqlite:///TuningStudy.db"
 TRIALS = 40
 MAX_EPOCHS = 12
@@ -38,29 +40,6 @@ BASELINE_PARAMS = {
     "base_filters": 32,
     "stroke_prob": 0.25,
 }
-
-
-def split_train_val(x_train, y_train):
-    # Same permutation as TrainModel.make_datasets, so tuning never sees images the final
-    # run validates on with a different split.
-    order = np.random.default_rng(SEED).permutation(len(x_train))
-    val_count = int(len(x_train) * VAL_FRACTION)
-    val_idx, train_idx = order[:val_count], order[val_count:]
-    return (x_train[train_idx], y_train[train_idx]), (x_train[val_idx], y_train[val_idx])
-
-
-def build_augmenter(strength):
-    # Strength 1.0 reproduces TrainModel.build_augmenter.
-    return models.Sequential(
-        [
-            layers.RandomRotation(0.04 * strength, fill_mode="constant", fill_value=0.0),
-            layers.RandomShear(x_factor=0.15 * strength, y_factor=0.0, fill_mode="constant"),
-            layers.RandomZoom(0.12 * strength, fill_mode="constant", fill_value=0.0),
-            layers.RandomTranslation(
-                0.08 * strength, 0.08 * strength, fill_mode="constant", fill_value=0.0
-            ),
-        ]
-    )
 
 
 def make_datasets(train_split, val_split, params):
@@ -84,9 +63,10 @@ def make_datasets(train_split, val_split, params):
     val_ds = tf.data.Dataset.from_tensor_slices(val_split).batch(512).prefetch(tf.data.AUTOTUNE)
     # Every validation digit eroded ~1px: a stand-in for thin canvas strokes, which MNIST
     # validation alone would not penalize a model for missing.
+    # Cached because it is evaluated after every epoch and the erosion is deterministic.
     thin_val_ds = val_ds.map(
         lambda images, labels: (random_stroke_width(images, 1.0, 0.0), labels)
-    )
+    ).cache()
     return train_ds, val_ds, thin_val_ds
 
 
@@ -139,13 +119,24 @@ def suggest_params(trial):
     }
 
 
-class PruningCallback(tf.keras.callbacks.Callback):
-    def __init__(self, trial):
+OBJECTIVE_KEY = "val_objective"
+
+
+class ObjectivePruningCallback(tf.keras.callbacks.Callback):
+    """Adds the trial objective to the epoch logs and lets Optuna prune on it."""
+
+    def __init__(self, trial, thin_val_ds):
         super().__init__()
         self.trial = trial
+        self.thin_val_ds = thin_val_ds
 
     def on_epoch_end(self, epoch, logs=None):
-        self.trial.report(logs["val_loss"], epoch)
+        thin_loss = self.model.evaluate(self.thin_val_ds, verbose=0)[0]
+        logs["val_thin_loss"] = thin_loss
+        # Keras hands every callback the same logs dict, so callbacks listed after this one
+        # (EarlyStopping, ReduceLROnPlateau, History) can monitor the key added here.
+        logs[OBJECTIVE_KEY] = (logs["val_loss"] + thin_loss) / 2
+        self.trial.report(logs[OBJECTIVE_KEY], epoch)
         if self.trial.should_prune():
             raise optuna.TrialPruned(f"Pruned at epoch {epoch + 1}")
 
@@ -162,27 +153,36 @@ def make_objective(train_split, val_split):
             train_ds,
             validation_data=val_ds,
             epochs=MAX_EPOCHS,
+            # The pruning callback must come first: it adds the key the others monitor.
             callbacks=[
+                ObjectivePruningCallback(trial, thin_val_ds),
                 tf.keras.callbacks.EarlyStopping(
-                    monitor="val_loss", patience=3, restore_best_weights=True
+                    monitor=OBJECTIVE_KEY, mode="min", patience=3, restore_best_weights=True
                 ),
-                tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=2),
-                PruningCallback(trial),
+                tf.keras.callbacks.ReduceLROnPlateau(
+                    monitor=OBJECTIVE_KEY, mode="min", factor=0.5, patience=2
+                ),
             ],
             verbose=0,
         )
 
+        # EarlyStopping restored the weights of this epoch, so compare train and val there.
+        best_epoch = int(np.argmin(history.history[OBJECTIVE_KEY]))
         val_loss, val_accuracy = model.evaluate(val_ds, verbose=0)
         thin_loss, thin_accuracy = model.evaluate(thin_val_ds, verbose=0)
-        final_train_accuracy = history.history["accuracy"][-1]
+        epochs_run = len(history.history["loss"])
         trial.set_user_attr("val_accuracy", val_accuracy)
         trial.set_user_attr("thin_val_accuracy", thin_accuracy)
         # Train accuracy is measured on augmented batches, so a negative gap is normal.
-        trial.set_user_attr("train_val_gap", final_train_accuracy - val_accuracy)
-        trial.set_user_attr("epochs_run", len(history.history["loss"]))
+        trial.set_user_attr(
+            "train_val_gap", history.history["accuracy"][best_epoch] - val_accuracy
+        )
+        trial.set_user_attr("best_epoch", best_epoch + 1)
+        trial.set_user_attr("epochs_run", epochs_run)
         print(
             f"[TRIAL {trial.number}] val acc {val_accuracy * 100:.2f}% | "
-            f"thin val acc {thin_accuracy * 100:.2f}% | epochs {len(history.history['loss'])}"
+            f"thin val acc {thin_accuracy * 100:.2f}% | "
+            f"best epoch {best_epoch + 1}/{epochs_run}"
         )
         # Loss, not accuracy: at ~99.4% accuracy differs by a handful of images between
         # trials, while loss still separates them.
@@ -193,7 +193,7 @@ def make_objective(train_split, val_split):
 
 def tune():
     (x_train, y_train), _ = load_data()
-    train_split, val_split = split_train_val(x_train, y_train)
+    train_split, val_split = split_train_val(x_train, y_train, VAL_FRACTION, SEED)
 
     study = optuna.create_study(
         study_name=STUDY_NAME,
