@@ -1,6 +1,6 @@
 import numpy as np
 
-from TrainModel import build_augmenter, random_stroke_width, split_train_val
+from TrainModel import build_augmenter, build_model, random_stroke_width, save_for_inference, split_train_val
 
 
 def _indexed_data(count=100):
@@ -85,3 +85,23 @@ def test_augmenter_is_inactive_at_inference():
     images = _bar_images()
     result = build_augmenter()(images, training=False).numpy()
     assert np.allclose(result, images)
+
+
+def test_save_for_inference_drops_optimizer_and_keeps_predictions(tmp_path):
+    import tensorflow as tf
+
+    model = build_model()
+    images = np.random.default_rng(0).random((8, 28, 28, 1)).astype("float32")
+    labels = np.arange(8) % 10
+    # One training step so Adam creates its moment variables, as after real training.
+    model.fit(images, labels, epochs=1, verbose=0)
+
+    full_path = tmp_path / "full.keras"
+    slim_path = tmp_path / "slim.keras"
+    model.save(full_path)
+    save_for_inference(model, str(slim_path))
+
+    assert slim_path.stat().st_size < full_path.stat().st_size
+    loaded = tf.keras.models.load_model(slim_path, compile=False)
+    assert getattr(loaded, "optimizer", None) is None
+    assert np.allclose(loaded.predict(images, verbose=0), model.predict(images, verbose=0), atol=1e-6)
